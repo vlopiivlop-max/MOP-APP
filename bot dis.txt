@@ -1,0 +1,241 @@
+import discord
+from discord.ext import commands
+import json, os, time, random, asyncio
+
+# --- إعداد الملفات الرئيسية ---
+DATA_FILE = 'wallets.json'
+LOG_FILE = 'logs.json'
+ACHIEVEMENTS_FILE = 'achievements.json'
+TOKEN_NAME = 'MOP Coin'
+DAILY_REWARD = 100
+GEN_REWARD = 100
+GEN_COST = 1000
+FILE_PATH = r"C:\Users\BADRO INFO\Desktop\قاهرة الفيروسات\message.txt"
+SHOP_ITEMS = {
+    "VIP": 5000,
+    "SpecialRole": 2000
+}
+SKILL_DISCOUNT = {
+    1: 0,      # مستوى مهارة 1 = لا خصم
+    2: 100,    # خصم 100 MOP عند مستوى مهارة 2
+    3: 200,    # خصم 200 MOP عند مستوى مهارة 3
+}
+
+bot = commands.Bot(command_prefix='!', intents=discord.Intents.all())
+
+# --- ملفات البيانات ---
+def load_json(fp, default):
+    if not os.path.exists(fp):
+        with open(fp, 'w') as f: json.dump(default, f)
+    with open(fp, 'r') as f: return json.load(f)
+
+def save_json(fp, data):
+    with open(fp, 'w') as f: json.dump(data, f, indent=4)
+
+# --- initialize ---
+wallets = load_json(DATA_FILE, {})
+logs = load_json(LOG_FILE, [])
+achievements = load_json(ACHIEVEMENTS_FILE, {})
+
+# --- Helpers ---
+def ensure_user(uid):
+    if str(uid) not in wallets:
+        wallets[str(uid)] = {
+            "balance":0, "xp":0, "level":1, 
+            "last_daily":0, "skills":1,
+            "achievements": []
+        }
+
+def add_log(action, uid, amount=None, target=None):
+    logs.append({
+        "timestamp": time.time(),
+        "action": action,
+        "user": uid,
+        "amount": amount,
+        "target": target
+    })
+    save_json(LOG_FILE, logs)
+
+def add_xp(uid, amt):
+    ensure_user(uid)
+    u = wallets[str(uid)]
+    u["xp"] += amt
+    leveled = False
+    while u["xp"] >= u["level"]*100:
+        u["xp"] -= u["level"]*100
+        u["level"] +=1
+        leveled = True
+    return leveled
+
+def check_achievement(uid):
+    u = wallets[str(uid)]
+    # مثال: إنجاز عند 10000 رصيد
+    if u["balance"] >= 10000 and "Wealthy" not in u["achievements"]:
+        u["achievements"].append("Wealthy")
+    # إنجاز عند المستوى 10
+    if u["level"] >= 10 and "Level10" not in u["achievements"]:
+        u["achievements"].append("Level10")
+
+# --- الأحداث:
+@bot.event
+async def on_ready():
+    print("✅ Bot is ready")
+
+@bot.event
+async def on_message(message):
+    if message.author.bot:
+        return
+    ensure_user(message.author.id)
+    if add_xp(message.author.id, 5):
+        await message.channel.send(f"🎉 {message.author.mention} leveled up to {wallets[str(message.author.id)]['level']}!")
+    save_json(DATA_FILE, wallets)
+    await bot.process_commands(message)
+
+# --- الأوامر:
+
+@bot.command()
+async def daily(ctx):
+    ensure_user(ctx.author.id)
+    now = time.time()
+    u = wallets[str(ctx.author.id)]
+    if now - u["last_daily"] < 12*3600:
+        return await ctx.send("❌ انتظر 12 ساعة بين كل daily.")
+    u["balance"] += DAILY_REWARD
+    u["last_daily"] = now
+    add_log("daily", ctx.author.id, DAILY_REWARD)
+    check_achievement(ctx.author.id)
+    save_json(DATA_FILE, wallets)
+    await ctx.send(f"🎁 أخذت {DAILY_REWARD} {TOKEN_NAME}")
+
+@bot.command()
+async def gen(ctx):
+    ensure_user(ctx.author.id)
+    u = wallets[str(ctx.author.id)]
+    skill = u.get("skills", 1)
+    discount = SKILL_DISCOUNT.get(skill, 0)
+    cost = max(GEN_COST - discount, 0)
+    if u["balance"] < cost:
+        return await ctx.author.send(f"❌ تحتاج {cost} {TOKEN_NAME} لاستخدام gen.")
+    u["balance"] -= cost
+    bonus = DAILY_REWARD + GEN_REWARD
+    u["balance"] += bonus
+    add_log("gen", ctx.author.id, bonus-cost)
+    check_achievement(ctx.author.id)
+    save_json(DATA_FILE, wallets)
+    try:
+        lines = [l.strip() for l in open(FILE_PATH, encoding='utf-8') if l.strip()]
+        line = random.choice(lines) if lines else "⚠️ الملف فارغ."
+    except Exception as e:
+        line = f"❌ خطأ: {e}"
+    await ctx.author.send(f"🎁 أخذت {bonus-cost} {TOKEN_NAME}\n{line}")
+
+@bot.command()
+async def balance(ctx):
+    ensure_user(ctx.author.id)
+    u = wallets[str(ctx.author.id)]
+    await ctx.send(f"💼 رصيدك: {u['balance']} {TOKEN_NAME}")
+
+@bot.command()
+async def shop(ctx):
+    ensure_user(ctx.author.id)
+    embed = discord.Embed(title="🛒 متجر MOP Coin")
+    for item, price in SHOP_ITEMS.items():
+        embed.add_field(name=item, value=f"{price} {TOKEN_NAME}", inline=False)
+    await ctx.send(embed=embed)
+
+@bot.command()
+async def buy(ctx, item: str):
+    ensure_user(ctx.author.id)
+    u = wallets[str(ctx.author.id)]
+    cost = SHOP_ITEMS.get(item)
+    if not cost:
+        return await ctx.send("❌ هذا المنتج غير موجود.")
+    if u["balance"] < cost:
+        return await ctx.send("❌ رصيدك غير كافي.")
+    u["balance"] -= cost
+    # هنا: من المفترض تعطي الدور أو الميزة
+    add_log("buy", ctx.author.id, cost, item)
+    check_achievement(ctx.author.id)
+    save_json(DATA_FILE, wallets)
+    await ctx.send(f"✅ اشتريت {item} مقابل {cost} {TOKEN_NAME}")
+
+@bot.command()
+async def profile(ctx, member: discord.Member=None):
+    mem = member or ctx.author
+    ensure_user(mem.id)
+    u = wallets[str(mem.id)]
+    ach = "\n".join(u["achievements"]) or "لا يوجد"
+    await ctx.send(embed=discord.Embed(title=f"📋 ملف {mem.name}")
+        .add_field(name="Balance", value=u["balance"], inline=True)
+        .add_field(name="Level", value=u["level"], inline=True)
+        .add_field(name="XP", value=u["xp"], inline=True)
+        .add_field(name="Skills Level", value=u["skills"], inline=True)
+        .add_field(name="Achievements", value=ach, inline=False))
+
+@bot.command()
+async def rps(ctx, choice: str):
+    """حجر-ورقة-مقص"""
+    choices = ["rock","paper","scissors"]
+    comp = random.choice(choices)
+    if choice not in choices:
+        return await ctx.send("❌ اختار rock أو paper أو scissors.")
+    await ctx.send(f"🤖 أنا اخترت {comp}")
+    if choice==comp:
+        res="تعادل"
+    elif (choice=="rock" and comp=="scissors") or (choice=="paper" and comp=="rock") or (choice=="scissors" and comp=="paper"):
+        res="فزت"
+        await add_rps_reward(ctx.author.id, ctx, 50)
+    else:
+        res="خسرت"
+    await ctx.send(res)
+
+async def add_rps_reward(uid, ctx, amt):
+    ensure_user(uid)
+    wallets[str(uid)]["balance"]+=amt
+    add_log("rps_win", uid, amt)
+    check_achievement(uid)
+    save_json(DATA_FILE, wallets)
+    await ctx.send(f"🥳 فزت {amt} {TOKEN_NAME}")
+
+@bot.command()
+async def dice(ctx):
+    """نرد 1-6"""
+    roll = random.randint(1,6)
+    await ctx.send(f"🎲 طلعتلك: {roll}")
+    if roll>=5:
+        await add_rps_reward(ctx.author.id, ctx, roll*10)
+
+@bot.command()
+async def gamble(ctx, amount: int):
+    """قمار رمزي"""
+    ensure_user(ctx.author.id)
+    u = wallets[str(ctx.author.id)]
+    if amount<=0 or u["balance"]<amount:
+        return await ctx.send("❌ المبلغ غير صالح أو رصيدك قليل.")
+    roll = random.random()
+    if roll<0.5:
+        u["balance"] -= amount
+        add_log("gamble_loss", ctx.author.id, -amount)
+        await ctx.send(f"😢 خسرت {amount} {TOKEN_NAME}")
+    else:
+        win = amount*2
+        u["balance"] += win
+        add_log("gamble_win", ctx.author.id, win)
+        await ctx.send(f"🎉 فزت {win} {TOKEN_NAME}")
+    check_achievement(ctx.author.id)
+    save_json(DATA_FILE, wallets)
+
+@bot.command()
+@commands.has_permissions(administrator=True)
+async def admin_dashboard(ctx):
+    total_users = len(wallets)
+    total_balance = sum(u["balance"] for u in wallets.values())
+    total_logs = len(logs)
+    await ctx.send(embed=discord.Embed(title="📊 Dashboard")
+                   .add_field(name="عدد المستخدمين", value=total_users)
+                   .add_field(name="إجمالي الرصيد", value=total_balance)
+                   .add_field(name="عدد العمليات", value=total_logs))
+
+# احتياطات لملف token ونهاية التشغيل هنا ...
+
+# bot.run(token)  # لا تنسى تشغيل التوكن حسب طريقتك المعتادة
